@@ -1,0 +1,225 @@
+#!/usr/bin/env python3
+"""Tabpaw: let an AI agent work in your Firefox tabs.
+
+  tabpaw serve             run the local service on 127.0.0.1 (the extension polls it)
+  tabpaw mcp               run the MCP server over stdio (talks to the service)
+  tabpaw call CMD [JSON]   send one command from the terminal, e.g. tabpaw call tabs
+  tabpaw build             build the extension (dist/tabpaw.xpi) with your token baked in
+
+Environment: TABPAW_PORT (default 8768), TABPAW_HOME (default ~/.config/tabpaw).
+"""
+import hmac, json, os, secrets, sys, threading, time, urllib.request, uuid, zipfile
+from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
+
+PORT = int(os.environ.get("TABPAW_PORT", 8768))
+HOME = os.path.expanduser(os.environ.get("TABPAW_HOME", "~/.config/tabpaw"))
+ROOT = os.path.dirname(os.path.realpath(__file__))
+POLL_TIMEOUT, ALIVE = 25, 35
+
+
+def token():
+    """Shared secret between the service and the extension, created on first use."""
+    path = os.path.join(HOME, "token")
+    if not os.path.exists(path):
+        os.makedirs(HOME, mode=0o700, exist_ok=True)
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w") as f:
+            f.write(secrets.token_hex(24))
+    return open(path).read().strip()
+
+
+# ---------- service ----------
+jobs, results, cv = [], {}, threading.Condition()
+last_poll = [0.0]
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *a):
+        pass
+
+    def send(self, code, obj=None):
+        body = b"" if obj is None else json.dumps(obj, ensure_ascii=False).encode()
+        try:
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        except (BrokenPipeError, ConnectionResetError):
+            pass  # the extension went away mid-poll (Firefox closed or reloaded)
+
+    def authorized(self):
+        if hmac.compare_digest(self.headers.get("X-Tabpaw-Token", ""), TOKEN):
+            return True
+        self.send(403, {"error": "bad token"})
+        return False
+
+    def body(self):
+        return json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
+
+    def do_GET(self):
+        if self.path == "/status":
+            return self.send(200, {"firefox": time.time() - last_poll[0] < ALIVE})
+        if self.path != "/next" or not self.authorized():
+            return
+        last_poll[0] = time.time()
+        with cv:
+            cv.wait_for(lambda: jobs, timeout=POLL_TIMEOUT)
+            job = jobs.pop(0) if jobs else None
+        last_poll[0] = time.time()
+        self.send(200, job) if job else self.send(204)
+
+    def do_POST(self):
+        if not self.authorized():
+            return
+        d = self.body()
+        if self.path == "/result":
+            with cv:
+                results[d["id"]] = d
+                cv.notify_all()
+            return self.send(200, {})
+        if self.path == "/cmd":
+            if time.time() - last_poll[0] > ALIVE:
+                return self.send(200, {"ok": False, "error": "Firefox is not connected: it is closed or the Tabpaw extension is off"})
+            jid = uuid.uuid4().hex
+            with cv:
+                jobs.append({"id": jid, "cmd": d["cmd"], "args": d.get("args") or {}})
+                cv.notify_all()
+                cv.wait_for(lambda: jid in results, timeout=d.get("timeout", 60))
+                r = results.pop(jid, None)
+                if r is None:
+                    jobs[:] = [j for j in jobs if j["id"] != jid]
+            return self.send(200, r or {"ok": False, "error": "Firefox did not answer in time"})
+
+
+def serve():
+    print(f"tabpaw: listening on 127.0.0.1:{PORT}", flush=True)
+    ThreadingHTTPServer(("127.0.0.1", PORT), Handler).serve_forever()
+
+
+# ---------- client ----------
+def call(cmd, args=None):
+    req = urllib.request.Request(
+        f"http://127.0.0.1:{PORT}/cmd", method="POST",
+        data=json.dumps({"cmd": cmd, "args": args or {}}).encode(),
+        headers={"X-Tabpaw-Token": TOKEN, "Content-Type": "application/json"})
+    try:
+        return json.load(urllib.request.urlopen(req, timeout=90))
+    except OSError as e:
+        return {"ok": False, "error": f"the tabpaw service is not running ({e})"}
+
+
+def wait_loaded(r):
+    """A new tab starts as a 'complete' about:blank: wait for the real page (up to 20 s)."""
+    tid = r["result"]["tabId"]
+    for _ in range(40):
+        s = call("js", {"tabId": tid, "code": "[location.href, document.readyState, document.title]"})
+        if s.get("ok") and s["result"] and s["result"][0] != "about:blank" and s["result"][1] == "complete":
+            r["result"].update(url=s["result"][0], title=s["result"][2])
+            break
+        time.sleep(0.5)
+    return r
+
+
+# ---------- MCP ----------
+T = {"tabId": {"type": "integer", "description": "tab id from tabs"}}
+EL = {**T, "ref": {"type": "string", "description": "ref from find, e.g. e12"},
+      "selector": {"type": "string"}, "x": {"type": "number"}, "y": {"type": "number"}}
+TOOLS = [
+    ("tabs", "List the user's Firefox tabs. focused: the tab in front of the user ('this tab'). agent: the tab is handed to you.", {}, []),
+    ("take", "Take over one of the user's tabs when they ask (a frame and an 'Agent is working' banner appear). release=true hands it back.",
+        {**T, "release": {"type": "boolean"}}, ["tabId"]),
+    ("open", "Open a URL. Without tabId: a new background tab that does not disturb the user. Waits for the page to load.",
+        {"url": {"type": "string"}, "tabId": {"type": "integer"}, "active": {"type": "boolean"}}, ["url"]),
+    ("text", "Page text: title, URL and visible text.", {**T, "max": {"type": "integer"}}, ["tabId"]),
+    ("find", "Buttons, links and fields on the page, each with a ref for click/type. query filters by text.",
+        {**T, "query": {"type": "string"}, "limit": {"type": "integer"}}, ["tabId"]),
+    ("click", "Click an element: ref, selector or x,y (window coordinates).", EL, ["tabId"]),
+    ("type", "Type into a field (replaces its value). submit=true submits the form / presses Enter.",
+        {**EL, "text": {"type": "string"}, "submit": {"type": "boolean"}}, ["tabId", "text"]),
+    ("key", "Press a key (Enter, Escape, ArrowDown...) on an element or the focused one.", {**EL, "key": {"type": "string"}}, ["tabId", "key"]),
+    ("scroll", "Scroll to an element (ref/selector) or by dy pixels.", {**EL, "dy": {"type": "number"}}, ["tabId"]),
+    ("screenshot", "Screenshot of a tab. Note: it makes the tab active, so the user will see it switch.", T, ["tabId"]),
+    ("js", "Run JavaScript in the page and return the last expression. For inspection only.",
+        {**T, "code": {"type": "string"}}, ["tabId", "code"]),
+    ("back", "Go back in the tab's history.", T, ["tabId"]),
+    ("close", "Close a tab (only agent tabs).", T, ["tabId"]),
+]
+INSTRUCTIONS = ("Controls the user's own Firefox, with their logins and tabs. Act freely only in tabs with agent=true: "
+                "ones you opened, or ones the user handed you (when they say 'take this tab', call take; 'this tab' is the focused one). "
+                "Only read the user's other tabs. When you are done with a tab the user gave you, call take with release=true.")
+
+
+def mcp():
+    def out(msg):
+        sys.stdout.write(json.dumps(msg, ensure_ascii=False) + "\n")
+        sys.stdout.flush()
+
+    for line in sys.stdin:
+        if not line.strip():
+            continue
+        m = json.loads(line)
+        mid, meth = m.get("id"), m.get("method")
+        if mid is None:
+            continue  # notifications
+        if meth == "initialize":
+            res = {"protocolVersion": m["params"].get("protocolVersion", "2025-06-18"),
+                   "capabilities": {"tools": {}}, "serverInfo": {"name": "tabpaw", "version": "1.3.0"},
+                   "instructions": INSTRUCTIONS}
+        elif meth == "tools/list":
+            res = {"tools": [{"name": n, "description": d, "inputSchema": {"type": "object", "properties": p, "required": r}}
+                             for n, d, p, r in TOOLS]}
+        elif meth == "tools/call":
+            p = m["params"]
+            r = call(p["name"], p.get("arguments") or {})
+            if p["name"] == "open" and r.get("ok"):
+                r = wait_loaded(r)
+            if not r.get("ok"):
+                res = {"content": [{"type": "text", "text": r.get("error", "error")}], "isError": True}
+            elif p["name"] == "screenshot":
+                res = {"content": [{"type": "image", "mimeType": "image/jpeg", "data": r["result"].split(",", 1)[1]}]}
+            else:
+                v = r["result"]
+                res = {"content": [{"type": "text", "text": v if isinstance(v, str) else json.dumps(v, ensure_ascii=False, indent=1)}]}
+        elif meth == "ping":
+            res = {}
+        else:
+            out({"jsonrpc": "2.0", "id": mid, "error": {"code": -32601, "message": f"unknown method {meth}"}})
+            continue
+        out({"jsonrpc": "2.0", "id": mid, "result": res})
+
+
+# ---------- build ----------
+def build():
+    ext, dist = os.path.join(ROOT, "extension"), os.path.join(ROOT, "dist")
+    os.makedirs(dist, exist_ok=True)
+    xpi = os.path.join(dist, "tabpaw.xpi")
+    with zipfile.ZipFile(xpi, "w", zipfile.ZIP_DEFLATED) as z:
+        z.write(os.path.join(ext, "manifest.json"), "manifest.json")
+        z.write(os.path.join(ext, "overlay.js"), "overlay.js")
+        bg = open(os.path.join(ext, "background.js")).read()
+        z.writestr("background.js", bg.replace("__TOKEN__", TOKEN).replace("__PORT__", str(PORT)))
+    os.chmod(xpi, 0o600)  # it contains your token
+    print(xpi)
+
+
+if __name__ == "__main__":
+    a = sys.argv[1:] or ["help"]
+    if a[0] in ("help", "-h", "--help"):
+        print(__doc__)
+        sys.exit(0)
+    TOKEN = token()
+    if a[0] == "serve":
+        serve()
+    elif a[0] == "mcp":
+        mcp()
+    elif a[0] == "build":
+        build()
+    elif a[0] == "call" and len(a) > 1:
+        r = call(a[1], json.loads(a[2]) if len(a) > 2 else {})
+        if a[1] == "open" and r.get("ok"):
+            r = wait_loaded(r)
+        print(json.dumps(r, ensure_ascii=False, indent=1))
+    else:
+        print(__doc__)
+        sys.exit(2)
