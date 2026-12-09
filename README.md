@@ -1,3 +1,5 @@
+<p align="center"><img src="assets/paw.svg" width="96" alt="tabpaw"></p>
+
 # tabpaw
 
 Let an AI agent work in your own Firefox: read pages, find buttons, click, type, scroll, take screenshots. You see what it does, and you can take a tab back at any moment.
@@ -8,7 +10,7 @@ Unofficial. Claude is a trademark of Anthropic, PBC. This project is not made by
 
 ## What it looks like
 
-When the agent works in a tab, the tab gets an orange frame and a banner at the top: "Agent is working in this tab" with a **Take back** button. A cursor glides to each element before it is clicked, and text appears as if typed. In a background tab nobody is watching, so it skips the animation and works at full speed.
+When the agent works in a tab, the tab gets an orange frame and a banner at the top: "Agent is working in this tab" with a **Take back** button. An orange paw glides to each element, presses it and leaves a fading paw print, and text appears as if typed. In a background tab nobody is watching, so it skips the animation and works at full speed.
 
 Your other tabs stay yours. The agent opens its own tabs in the background, and it works in one of your tabs only after you hand it over ("take this tab").
 

@@ -1,18 +1,29 @@
 // Injected before every command: element lookup plus a visible sign that an agent is at work
-// (a frame around the tab, a "Take back" banner, a cursor that glides to the element and "clicks").
+// (a frame around the tab, a "Take back" banner, a paw that glides to the element and "clicks").
 if (!window.__tpHelpers) {
   window.__tpHelpers = true;
+
+  // The paw: one main pad and four toes. Used as cursor, click print and banner mark.
+  const PAW = (fill, stroke) => `<svg viewBox="0 0 24 24"><g fill="${fill}" stroke="${stroke}" stroke-width="1.3">
+    <path d="M12 11.2c2.9 0 6.2 3.4 6.2 6.3 0 2-1.5 3.2-3.3 3.2-1.2 0-1.9-.6-2.9-.6s-1.7.6-2.9.6c-1.8 0-3.3-1.2-3.3-3.2 0-2.9 3.3-6.3 6.2-6.3z"/>
+    <ellipse cx="4.6" cy="10.4" rx="2.1" ry="2.7" transform="rotate(-24 4.6 10.4)"/>
+    <ellipse cx="9.1" cy="5.6" rx="2.2" ry="2.9" transform="rotate(-8 9.1 5.6)"/>
+    <ellipse cx="14.9" cy="5.6" rx="2.2" ry="2.9" transform="rotate(8 14.9 5.6)"/>
+    <ellipse cx="19.4" cy="10.4" rx="2.1" ry="2.7" transform="rotate(24 19.4 10.4)"/></g></svg>`;
 
   const CSS = `
     .b{position:fixed;inset:0;border:3px solid #fb923c;border-radius:6px;box-shadow:inset 0 0 26px rgba(234,88,12,.55);animation:p 2.4s ease-in-out infinite}
     @keyframes p{50%{box-shadow:inset 0 0 46px rgba(234,88,12,.85)}}
-    .c{position:fixed;left:0;top:0;width:28px;height:28px;transition:transform .5s cubic-bezier(.3,.7,.2,1);filter:drop-shadow(0 2px 3px rgba(0,0,0,.45))}
-    .r{position:fixed;width:36px;height:36px;margin:-18px 0 0 -18px;border-radius:50%;border:3px solid #ea580c;animation:r .55s ease-out forwards}
-    @keyframes r{from{transform:scale(.3);opacity:1}to{transform:scale(1.7);opacity:0}}
+    .c{position:fixed;left:0;top:0;width:36px;height:36px;margin:-18px 0 0 -18px;transition:transform .5s cubic-bezier(.3,.7,.2,1);filter:drop-shadow(0 2px 3px rgba(0,0,0,.45))}
+    .c svg,.r svg,.t i svg{display:block;width:100%;height:100%}
+    .c svg{transform:rotate(-18deg);transition:transform .12s}
+    .c.down svg{transform:rotate(-18deg) scale(.78)}
+    .r{position:fixed;width:36px;height:36px;margin:-18px 0 0 -18px;animation:r 1.1s ease-out forwards}
+    @keyframes r{0%{transform:rotate(-18deg) scale(.6);opacity:.9}25%{transform:rotate(-18deg) scale(1.05)}100%{transform:rotate(-18deg) scale(1.1);opacity:0}}
     .t{position:fixed;top:10px;left:50%;transform:translateX(-50%);display:flex;gap:10px;align-items:center;
        background:#ea580c;color:#fff;font:600 13px/1 system-ui,sans-serif;padding:6px 6px 6px 14px;border-radius:20px;
        pointer-events:auto;box-shadow:0 4px 14px rgba(0,0,0,.28)}
-    .t i{width:8px;height:8px;border-radius:50%;background:#fff;animation:d 1.2s infinite}
+    .t i{width:15px;height:15px;animation:d 1.2s infinite}
     @keyframes d{50%{opacity:.3}}
     .t button{all:unset;cursor:pointer;background:rgba(255,255,255,.22);padding:5px 12px;border-radius:14px}
     .t button:hover{background:rgba(255,255,255,.35)}`;
@@ -25,8 +36,8 @@ if (!window.__tpHelpers) {
       h.style.cssText = "position:fixed;inset:0;z-index:2147483647;pointer-events:none;";
       const s = h.attachShadow({ mode: "open" });
       s.innerHTML = `<style>${CSS}</style><div class="b"></div>
-        <div class="t"><i></i>Agent is working in this tab<button>Take back</button></div>
-        <svg class="c" viewBox="0 0 24 24"><path d="M2 1.5l6.5 19.5 2.8-8.3 8.4-2.9z" fill="#ea580c" stroke="#fff" stroke-width="1.6" stroke-linejoin="round"/></svg>`;
+        <div class="t"><i>${PAW("#fff", "none")}</i>Agent is working in this tab<button>Take back</button></div>
+        <div class="c">${PAW("#ea580c", "#fff")}</div>`;
       s.querySelector("button").onclick = () => browser.runtime.sendMessage({ release: true });
       document.documentElement.appendChild(h);
       const [x, y] = window.__tpPos || [innerWidth / 2, innerHeight / 2];
@@ -40,16 +51,19 @@ if (!window.__tpHelpers) {
 
   const wait = ms => new Promise(r => setTimeout(r, ms));
 
-  // The cursor glides to (x, y) and "clicks" with a ripple.
+  // The paw glides to (x, y), presses down and leaves a fading paw print.
   window.__tpTap = async function (x, y) {
-    const s = window.__tpOv();
+    const s = window.__tpOv(), c = s.querySelector(".c");
     window.__tpPos = [x, y];
-    s.querySelector(".c").style.transform = `translate(${x}px,${y}px)`;
+    c.style.transform = `translate(${x}px,${y}px)`;
     await wait(520);
+    c.classList.add("down");
     const r = document.createElement("div");
     r.className = "r"; r.style.left = x + "px"; r.style.top = y + "px";
-    s.appendChild(r); setTimeout(() => r.remove(), 600);
+    r.innerHTML = PAW("rgba(234,88,12,.55)", "none");
+    s.insertBefore(r, c); setTimeout(() => r.remove(), 1150);
     await wait(130);
+    c.classList.remove("down");
   };
 
   // In a hidden tab nobody is watching and timers are throttled: skip the animation.

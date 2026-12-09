@@ -197,6 +197,7 @@ def build():
     with zipfile.ZipFile(xpi, "w", zipfile.ZIP_DEFLATED) as z:
         z.write(os.path.join(ext, "manifest.json"), "manifest.json")
         z.write(os.path.join(ext, "overlay.js"), "overlay.js")
+        z.write(os.path.join(ext, "icon.svg"), "icon.svg")
         bg = open(os.path.join(ext, "background.js")).read()
         z.writestr("background.js", bg.replace("__TOKEN__", TOKEN).replace("__PORT__", str(PORT)))
     os.chmod(xpi, 0o600)  # it contains your token
