@@ -2,6 +2,10 @@
 
 # tabpaw
 
+![demo](assets/demo.gif)
+
+<sub>Illustrative demo with sample data.</sub>
+
 Let an AI agent work in your own Firefox: read pages, find buttons, click, type, scroll, take screenshots. You see what it does, and you can take a tab back at any moment.
 
 Think of the browser extension Claude has for Chrome, but for Firefox. I could not find a good one for Firefox, so I built this. It is a small WebExtension plus a local service and an MCP server, so it works with Claude Code, Claude Desktop or any other MCP client.
